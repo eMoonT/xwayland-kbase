@@ -32,7 +32,20 @@
 #   3) exec -a Xwayland -- the layer also skips the probe when argv[0] is
 #      "Xwayland", which renaming the real binary to Xwayland.bin would
 #      otherwise break
-ROOT=$(dirname -- "$0")
+# Resolve our own path: $0 may be an absolute path, a relative path, a
+# symlink, or a bare name found through PATH (xwayland-satellite launches
+# "Xwayland" with Command::new, so argv[0] carries no slash at all).
+# dirname alone gets all of those wrong: through a symlink it points at
+# the link's directory, and for a bare name it yields ".". Resolve the
+# name through PATH first, canonicalise symlinks with readlink -f,
+# and only then take the directory.
+self=$0
+case $self in
+    */*) ;;
+    *) self=$(command -v "$self" 2>/dev/null || printf '%s' "$self") ;;
+esac
+self=$(readlink -f -- "$self" 2>/dev/null || printf '%s' "$self")
+ROOT=$(dirname -- "$self")
 ROOT=$(cd -- "$ROOT/.." && pwd)
 
 export LD_LIBRARY_PATH="$ROOT/deps/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
