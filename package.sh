@@ -27,7 +27,7 @@ ROOT=$STAGE/usr/lib/anland/xwayland-kbase
 # read, so fall back to 1.0.0 there with a warning -- release builds
 # should set XWL_VERSION explicitly (see .github/workflows/release.yml).
 if [[ -n ${XWL_VERSION:-} ]]; then
-    VERSION=$XWL_VERSION
+    VERSION=${XWL_VERSION#v}
 elif command -v git >/dev/null 2>&1 && \
         tag=$(git -C "$HERE" describe --tags --abbrev=0 2>/dev/null); then
     VERSION=${tag#v}
@@ -153,7 +153,7 @@ EOF
 }
 
 case ${1:-} in
-    '') ;;
+    ') ;;
     deb) make_deb ;;
     arch) make_arch ;;
     all) make_deb; make_arch ;;
