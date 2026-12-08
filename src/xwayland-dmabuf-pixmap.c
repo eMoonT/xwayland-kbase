@@ -458,19 +458,42 @@ xwl_dmabuf_fds_from_pixmap(ScreenPtr screen, PixmapPtr pixmap,
     return 1;
 }
 
+/* The three get_* hooks below hand memory to the DRI3 core, which takes
+ * ownership of it: cache_formats_and_modifiers() free()s the format array
+ * and proc_dri3_get_supported_modifiers() free()s the per-drawable
+ * modifier array as soon as the reply has been written. Returning the
+ * address of a static array therefore makes the core free() a pointer it
+ * never malloc()ed, and glibc aborts the whole server with
+ * "free(): invalid size". That is what happened on the first non-raw
+ * client (Mesa's standard DRI3 WSI asks DRI3GetSupportedModifiers right
+ * after DRI3Open, whereas the fork's raw mode skips the negotiation).
+ * Always return a private allocation, exactly like the in-tree
+ * glamor/GBM provider does in hw/xwayland/xwayland-dmabuf.c.
+ */
 static int
 xwl_dmabuf_get_formats(ScreenPtr screen, CARD32 *num_formats,
                        CARD32 **formats)
 {
-    static CARD32 supported_formats[] = {
+    static const CARD32 supported_formats[] = {
         DRM_FORMAT_XRGB8888,
         DRM_FORMAT_ARGB8888,
     };
+    CARD32 *copy;
 
     (void) screen;
 
+    /* Zero the outputs first: the caller may ignore the return value. */
+    *num_formats = 0;
+    *formats = NULL;
+
+    copy = calloc(ARRAY_SIZE(supported_formats), sizeof(*copy));
+    if (!copy)
+        return FALSE;
+
+    memcpy(copy, supported_formats, sizeof(supported_formats));
+
     *num_formats = ARRAY_SIZE(supported_formats);
-    *formats = supported_formats;
+    *formats = copy;
     return TRUE;
 }
 
@@ -478,21 +501,32 @@ static int
 xwl_dmabuf_get_modifiers(ScreenPtr screen, uint32_t format,
                          uint32_t *num_modifiers, uint64_t **modifiers)
 {
-    static uint64_t supported_modifiers[] = {
+    static const uint64_t supported_modifiers[] = {
         DRM_FORMAT_MOD_INVALID,
         DRM_FORMAT_MOD_LINEAR,
     };
+    uint64_t *copy;
 
     (void) screen;
 
-    if (format != DRM_FORMAT_XRGB8888 && format != DRM_FORMAT_ARGB8888) {
-        *num_modifiers = 0;
-        *modifiers = NULL;
+    *num_modifiers = 0;
+    *modifiers = NULL;
+
+    if (format != DRM_FORMAT_XRGB8888 && format != DRM_FORMAT_ARGB8888)
         return TRUE;
-    }
+
+    /* The core caches this pointer per format and does not free() it,
+     * but it is part of the same ownership contract: keep it heap
+     * allocated so the cache never references read-only data.
+     */
+    copy = calloc(ARRAY_SIZE(supported_modifiers), sizeof(*copy));
+    if (!copy)
+        return FALSE;
+
+    memcpy(copy, supported_modifiers, sizeof(supported_modifiers));
 
     *num_modifiers = ARRAY_SIZE(supported_modifiers);
-    *modifiers = supported_modifiers;
+    *modifiers = copy;
     return TRUE;
 }
 
@@ -508,21 +542,31 @@ xwl_dmabuf_get_drawable_modifiers(DrawablePtr draw, uint32_t format,
      * because its clients use the fork's raw mode, which skips this
      * negotiation.) Advertise the same set as get_modifiers.
      */
-    static uint64_t supported_modifiers[] = {
+    static const uint64_t supported_modifiers[] = {
         DRM_FORMAT_MOD_INVALID,
         DRM_FORMAT_MOD_LINEAR,
     };
+    uint64_t *copy;
 
     (void) draw;
 
-    if (format != DRM_FORMAT_XRGB8888 && format != DRM_FORMAT_ARGB8888) {
-        *num_modifiers = 0;
-        *modifiers = NULL;
+    *num_modifiers = 0;
+    *modifiers = NULL;
+
+    if (format != DRM_FORMAT_XRGB8888 && format != DRM_FORMAT_ARGB8888)
         return TRUE;
-    }
+
+    /* This array is free()d by the core after the reply is written
+     * (proc_dri3_get_supported_modifiers), so it must be owned.
+     */
+    copy = calloc(ARRAY_SIZE(supported_modifiers), sizeof(*copy));
+    if (!copy)
+        return FALSE;
+
+    memcpy(copy, supported_modifiers, sizeof(supported_modifiers));
 
     *num_modifiers = ARRAY_SIZE(supported_modifiers);
-    *modifiers = supported_modifiers;
+    *modifiers = copy;
     return TRUE;
 }
 
