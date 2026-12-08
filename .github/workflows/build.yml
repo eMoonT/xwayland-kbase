@@ -5,6 +5,11 @@ on:
     branches: [ main ]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      version:
+      description:  'Version to pass to package.sh as XWL_VERSION'
+      required: false
+      type: string
 
 jobs:
   build-deb:
@@ -29,6 +34,9 @@ jobs:
         # into work/deps when the system ones are too old for upstream
         # xserver, so the runner's versions are not a problem.
         run: |
+          # Only set XWL_VERSION when the caller passed a version;
+          # otherwise package.sh falls back to git describe --tags.
+          if [ -n "${{ inputs.version }}" ]; then export XWL_VERSION="${{ inputs.version }}"; fi
           bash build.sh
           bash package.sh all
 
