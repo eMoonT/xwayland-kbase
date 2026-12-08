@@ -15,12 +15,12 @@
 # Environment:
 #   XWL_KBASE_DEVICE       GPU device (default: $PANVK_KBASE_DEVICE,
 #                          else /dev/mali0)
-#   XWL_KBASE_ALLOW_FLIP=1 do not force the Present copy path. Only
-#                          useful if the compositor's flip release
-#                          semantics change; xwayland-satellite
-#                          currently never releases flipped dma-buf
-#                          buffers, which starves clients after one
-#                          swapchain round.
+#   XWL_KBASE_NO_FLIP=1    force the Present copy path instead of
+#                          flipping the client dma-buf straight to
+#                          the compositor. Flip is the default:
+#                          xwayland-satellite 0.8.3 forwards
+#                          wl_buffer.release, and the flip chain was
+#                          verified working on-device (2026-12-09).
 #   XWL_DMABUF_DEBUG=1     verbose backend logging on stderr
 #
 # Anti-deadlock: the compositor passes DISPLAY=:0 to Xwayland. When glamor is
@@ -51,9 +51,6 @@ ROOT=$(cd -- "$ROOT/.." && pwd)
 export LD_LIBRARY_PATH="$ROOT/deps/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export XWL_DMABUF_PASSTHROUGH=1
 export XWL_KBASE_DEVICE="${XWL_KBASE_DEVICE:-${PANVK_KBASE_DEVICE:-/dev/mali0}}"
-if [ -z "${XWL_KBASE_ALLOW_FLIP:-}" ]; then
-    export XWL_KBASE_NO_FLIP=1
-fi
 
 unset DISPLAY
 export NODEVICE_SELECT=1
