@@ -116,6 +116,17 @@ done
 XSERVER_OPTS="-Dxwayland=true -Dxorg=false -Dxnest=false -Dxephyr=false
 -Dxvfb=false -Dglamor=false -Dxwayland_dmabuf_passthrough=true
 -Dglx=true -Dsystemd_logind=false -Ddpms=false"
+# Bake in the *target's* XKB layout instead of meson's prefix defaults
+# (/usr/local/share/X11/xkb, /usr/local/bin/xkbcomp). With the defaults the
+# server aborts at startup on any distro that keeps xkeyboard-config under
+# /usr/share and xkbcomp under /usr/bin, which is every mainstream one:
+#   XKB: Failed to compile keymap
+#   (EE) Failed to activate virtual core keyboard: 2
+# and, once -xkbdir is passed by hand:
+#   sh: 1: /usr/local/bin/xkbcomp: not found
+# Override XKB_DIR / XKB_BIN_DIR to cross-build for a different layout.
+XSERVER_OPTS="$XSERVER_OPTS -Dxkb_dir=${XKB_DIR:-/usr/share/X11/xkb}
+-Dxkb_bin_dir=${XKB_BIN_DIR:-/usr/bin}"
 if [ -d build ]; then
     # shellcheck disable=SC2086
     meson configure build $XSERVER_OPTS >/dev/null

@@ -36,6 +36,15 @@ if [[ -d $HERE/work/deps/lib ]]; then
 fi
 cp "$HERE/packaging/Xwayland" "$ROOT/bin/Xwayland"
 chmod +x "$ROOT/bin/Xwayland" "$ROOT/Xwayland.bin"
+# meson writes its build-time rpath into the binary, which on CI is
+# /home/runner/work/.../work/deps/lib -- a path that exists nowhere else.
+# Make the tree relocatable: deps/lib sits next to Xwayland.bin.
+if command -v patchelf >/dev/null 2>&1; then
+    patchelf --set-rpath '$ORIGIN/deps/lib' "$ROOT/Xwayland.bin"
+else
+    echo "package: patchelf not found; RUNPATH keeps the build-time path" >&2
+    echo "package: install patchelf (or ./build.sh) before shipping" >&2
+fi
 echo "package: staged into $STAGE"
 
 make_deb() {
