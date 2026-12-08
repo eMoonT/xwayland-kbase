@@ -16,6 +16,8 @@ permissions:
 jobs:
   build:
     uses: ./.github/workflows/build.yml
+    with:
+    version: ${{ inputs.version || github.ref_name }}
 
   release:
     needs: build
