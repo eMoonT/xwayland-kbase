@@ -153,7 +153,7 @@ EOF
 }
 
 case ${1:-} in
-    ') ;;
+    '') ;;
     deb) make_deb ;;
     arch) make_arch ;;
     all) make_deb; make_arch ;;
