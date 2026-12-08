@@ -20,7 +20,22 @@ HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 BIN=$HERE/work/xserver/build/hw/xwayland/Xwayland
 STAGE=$HERE/stage
 ROOT=$STAGE/usr/lib/anland/xwayland-kbase
-VERSION=${XWL_VERSION:-1.0.0}
+# Version: an explicit XWL_VERSION wins; otherwise derive it from the
+# nearest git tag (tags are v-prefixed, e.g. v1.0.0) so a release tag
+# actually produces a package carrying that version. A shallow or
+# tag-less checkout (like CI's default fetch-depth 1) has no tags to
+# read, so fall back to 1.0.0 there with a warning -- release builds
+# should set XWL_VERSION explicitly (see .github/workflows/release.yml).
+if [[ -n ${XWL_VERSION:-} ]]; then
+    VERSION=$XWL_VERSION
+elif command -v git >/dev/null 2>&1 && \
+        tag=$(git -C "$HERE" describe --tags --abbrev=0 2>/dev/null); then
+    VERSION=${tag#v}
+else
+    echo "package: no git tag found; using default version 1.0.0" >&2
+    echo "package: (release builds should set XWL_VERSION)" >&2
+    VERSION=1.0.0
+fi
 
 if [[ ! -x $BIN ]]; then
     echo "package: no built binary; running ./build.sh first" >&2
@@ -56,6 +71,12 @@ make_deb() {
     rm -rf "$pkgroot"
     mkdir -p "$pkgroot/DEBIAN"
     cp -a "$STAGE"/. "$pkgroot"/
+    # libssl3 covers DT_NEEDED libcrypto.so.3 (on trixie it is provided
+    # by the libssl3t64 package). libgl1 covers DT_NEEDED libGL.so.1:
+    # it is the glvnd dispatch library, whose own deps are only
+    # libc6/libglvnd0/libglx0 -- no mesa -- so it cannot drag the
+    # distro mesa back over the fork (the fork is built with glx
+    # disabled and installs no libGL.so.1 of its own).
     cat >"$pkgroot/DEBIAN/control" <<EOF
 Package: anland-xwayland-kbase
 Version: $VERSION
@@ -63,7 +84,7 @@ Architecture: $arch
 Maintainer: eMoonT
 Section: x11
 Priority: optional
-Depends: libc6, libxkbfile1, libxfont2, libxcvt0, libxshmfence1, libxau6, libxdmcp6, libfontenc1, libpixman-1-0, libdrm2
+Depends: libc6, libxkbfile1, libxfont2, libxcvt0, libxshmfence1, libxau6, libxdmcp6, libfontenc1, libpixman-1-0, libdrm2, libssl3, libgl1
 Description: Xwayland with DRI3 dma-buf passthrough for Mali kbase
  Xwayland patched with a DRI3 provider that wraps client dma-bufs
  directly (no DRM render node), for Mali GPUs reachable only as
@@ -84,6 +105,11 @@ make_arch() {
     cp -a "$STAGE"/. "$pkgroot"/
     local size
     size=$(du -sb "$pkgroot" | cut -f1)
+    # openssl covers DT_NEEDED libcrypto.so.3; libglvnd covers
+    # DT_NEEDED libGL.so.1 (it provides libGL.so=1-64 and pulls no
+    # mesa -- the fork's GL vendor library plugs into the glvnd
+    # dispatch layer, same as on Debian where libgl1 is the
+    # equivalent).
     cat >"$pkgroot/.PKGINFO" <<EOF
 pkgname = anland-xwayland-kbase
 pkgbase = anland-xwayland-kbase
@@ -106,6 +132,8 @@ depend = libfontenc
 depend = pixman
 depend = libdrm
 depend = wayland
+depend = openssl
+depend = libglvnd
 EOF
     local out=$HERE/anland-xwayland-kbase-${VERSION}-1-aarch64.pkg.tar.zst
     local members=(.PKGINFO usr)
