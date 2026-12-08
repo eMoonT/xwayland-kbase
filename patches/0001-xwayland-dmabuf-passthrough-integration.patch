@@ -107,16 +107,62 @@
  
 --- a/present/present.c
 +++ b/present/present.c
-@@ -72,9 +72,68 @@
+@@ -72,9 +72,127 @@
  {
      ScreenPtr   screen = drawable->pScreen;
      GCPtr       gc;
 +    RegionPtr   clip;
 +    RegionRec   srcbox;
 +    BoxRec      box;
++    /* Copy-path instrumentation (kbase): sampled, XWL_DMABUF_DEBUG
++     * gated. Logs the update (damage) shape, the clip shape, and the
++     * CopyArea time, so the device can answer whether clients send
++     * tight updates and how much CPU the copy costs. Behaviour
++     * neutral: logging only, the copy itself is untouched. The debug
++     * flag is read once and cached (an empty value counts as unset);
++     * the log is sampled (every 60th present) so logging does not
++     * perturb the measurement.
++     */
++    static int copy_debug = -1;
++    static unsigned long copy_log_count = 0;
++    int copy_sample;
++    int update_is_full;
++    unsigned long update_rects;
++    unsigned long update_area;
++    unsigned long clip_rects;
++    unsigned long clip_area;
++    unsigned long pixmap_area;
++    struct timespec copy_t0;
++    struct timespec copy_t1;
++    unsigned long copy_us;
++    BoxPtr boxp;
++    int i;
  
      gc = GetScratchGC(drawable->depth, screen);
 -    if (update) {
++
++    if (copy_debug < 0) {
++        const char *env = getenv("XWL_DMABUF_DEBUG");
++        copy_debug = (env && *env) ? 1 : 0;
++    }
++    copy_sample = copy_debug && ((copy_log_count++ % 60) == 0);
++
++    /* Capture the update region's shape before the clip build below
++     * consumes it (RegionIntersect + RegionDestroy). A NULL update
++     * means "copy the whole window" and is logged as full.
++     */
++    update_is_full = (update == NULL);
++    update_rects = 0;
++    update_area = 0;
++    if (copy_sample && update) {
++        update_rects = REGION_NUM_RECTS(update);
++        for (i = 0, boxp = REGION_RECTS(update);
++             i < REGION_NUM_RECTS(update); i++, boxp++)
++            update_area += (unsigned long)(boxp->x2 - boxp->x1) *
++                           (unsigned long)(boxp->y2 - boxp->y1);
++    }
++    pixmap_area = (unsigned long)pixmap->drawable.width *
++                  (unsigned long)pixmap->drawable.height;
 +
 +    /* Clamp the copy to the area that exists in BOTH drawables. The
 +     * update region is expressed against the source pixmap
@@ -173,11 +219,24 @@
 +        clip = update;
 +    }
 +
++    /* Capture the clip shape after it is built, before the GC takes
++     * ownership of it via ChangeClip.
++     */
++    clip_rects = 0;
++    clip_area = 0;
++    if (copy_sample && clip) {
++        clip_rects = REGION_NUM_RECTS(clip);
++        for (i = 0, boxp = REGION_RECTS(clip);
++             i < REGION_NUM_RECTS(clip); i++, boxp++)
++            clip_area += (unsigned long)(boxp->x2 - boxp->x1) *
++                         (unsigned long)(boxp->y2 - boxp->y1);
++    }
++
 +    if (clip) {
          ChangeGCVal     changes[2];
  
          changes[0].val = x_off;
-@@ -82,7 +141,7 @@
+@@ -82,17 +200,48 @@
          ChangeGC(serverClient, gc,
                   GCClipXOrigin|GCClipYOrigin,
                   changes);
@@ -185,13 +244,46 @@
 +        (*gc->funcs->ChangeClip)(gc, CT_REGION, clip, 0);
      }
      ValidateGC(drawable, gc);
++    copy_us = 0;
++    if (copy_sample)
++        clock_gettime(CLOCK_MONOTONIC, &copy_t0);
      (void) (*gc->ops->CopyArea)(&pixmap->drawable,
-@@ -91,7 +150,7 @@
+                          drawable,
+                          gc,
                           0, 0,
                           pixmap->drawable.width, pixmap->drawable.height,
                           x_off, y_off);
 -    if (update)
++    if (copy_sample) {
++        clock_gettime(CLOCK_MONOTONIC, &copy_t1);
++        copy_us = (unsigned long)((copy_t1.tv_sec - copy_t0.tv_sec) * 1000000L +
++                  (copy_t1.tv_nsec - copy_t0.tv_nsec) / 1000L);
++    }
 +    if (clip)
          (*gc->funcs->ChangeClip)(gc, CT_NONE, NULL, 0);
++
++    if (copy_sample) {
++        if (update_is_full) {
++            ErrorF("xwayland-kbase: copy pixmap %p %ux%u update full "
++                   "clip rects %lu area %lu copy_us %lu\n",
++                   (void *)pixmap,
++                   (unsigned)pixmap->drawable.width,
++                   (unsigned)pixmap->drawable.height,
++                   clip_rects, clip_area, copy_us);
++        }
++        else {
++            ErrorF("xwayland-kbase: copy pixmap %p %ux%u update rects %lu "
++                   "area %lu/%lu (%.1f%%) clip rects %lu area %lu "
++                   "copy_us %lu\n",
++                   (void *)pixmap,
++                   (unsigned)pixmap->drawable.width,
++                   (unsigned)pixmap->drawable.height,
++                   update_rects, update_area, pixmap_area,
++                   pixmap_area ? 100.0 * (double)update_area / (double)pixmap_area : 0.0,
++                   clip_rects, clip_area, copy_us);
++        }
++    }
++
      FreeScratchGC(gc);
  }
+ 
