@@ -31,11 +31,12 @@ run_mode() { # renderer-name extra-weston-args...
     LD_LIBRARY_PATH=$DEPS/lib \
     WAYLAND_DISPLAY=wl-probe XWL_DMABUF_PASSTHROUGH=1 XWL_KBASE_DEVICE=/dev/null \
         "$XWL" :99 -nolisten tcp -noreset >/tmp/xwayland-probe.log 2>&1 &
+    xwayland_pid=$!
     sleep 2
     DISPLAY=:99 /tmp/dri3-probe
     rc=$?
     grep 'xwayland-kbase' /tmp/xwayland-probe.log || true
-    pkill -x Xwayland 2>/dev/null
+    kill $xwayland_pid 2>/dev/null
     kill $weston_pid 2>/dev/null
     sleep 1
     return $rc
@@ -57,6 +58,7 @@ LD_LIBRARY_PATH=$DEPS/lib \
 WAYLAND_DISPLAY=wl-probe XWL_DMABUF_PASSTHROUGH=1 XWL_KBASE_DEVICE=/dev/null \
 WAYLAND_DEBUG=1 \
     "$XWL" :99 -nolisten tcp -noreset >/tmp/xwayland-flip.log 2>&1 &
+xwayland_pid=$!
 sleep 2
 DISPLAY=:99 /tmp/dri3-probe flip || rc3=$?
 if grep -q 'create_immed' /tmp/xwayland-flip.log; then
@@ -65,7 +67,7 @@ else
     echo "flip: NO passthrough wl_buffer created"
     rc3=1
 fi
-pkill -x Xwayland 2>/dev/null
+kill $xwayland_pid 2>/dev/null
 kill $weston_pid 2>/dev/null
 sleep 1
 
