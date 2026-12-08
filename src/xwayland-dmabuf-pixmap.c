@@ -97,10 +97,25 @@ struct xwl_dmabuf_screen {
     struct zwp_linux_dmabuf_v1 *dmabuf;
 };
 
+/* An environment variable counts as set only when it is present and
+ * non-empty: wrappers sometimes export variables as empty strings,
+ * and treating "" as set inverts the intended default (e.g.
+ * XWL_KBASE_OPEN_DEVICE="" would hand out the device fd although
+ * the default is to refuse it). All getenv() checks in this file go
+ * through here.
+ */
+static const char *
+xwl_dmabuf_getenv(const char *name)
+{
+    const char *value = getenv(name);
+
+    return (value && *value) ? value : NULL;
+}
+
 static const char *
 xwl_dmabuf_device_path(void)
 {
-    const char *path = getenv("XWL_KBASE_DEVICE");
+    const char *path = xwl_dmabuf_getenv("XWL_KBASE_DEVICE");
 
     return path ? path : "/dev/mali0";
 }
@@ -111,7 +126,7 @@ xwl_dmabuf_debug(void)
     static int debug = -1;
 
     if (debug < 0)
-        debug = getenv("XWL_DMABUF_DEBUG") != NULL;
+        debug = xwl_dmabuf_getenv("XWL_DMABUF_DEBUG") != NULL;
     return debug;
 }
 
@@ -239,7 +254,7 @@ xwl_dmabuf_passthrough_get_wl_buffer(PixmapPtr pixmap)
      * released as soon as the compositor has copied them, so the
      * copy path keeps cycling there.
      */
-    if (getenv("XWL_KBASE_NO_FLIP"))
+    if (xwl_dmabuf_getenv("XWL_KBASE_NO_FLIP"))
         return NULL;
 
     if (!priv || priv->buffer_failed) {
@@ -256,6 +271,10 @@ xwl_dmabuf_passthrough_get_wl_buffer(PixmapPtr pixmap)
      * params proxy behind without a buffer; drop it before making a new one.
      */
     if (priv->params) {
+        /* Detach the listener first, like destroy_pixmap does: a
+         * failed event already queued for this proxy must not call
+         * back into it after it is gone. */
+        wl_proxy_set_user_data((struct wl_proxy *) priv->params, NULL);
         zwp_linux_buffer_params_v1_destroy(priv->params);
         priv->params = NULL;
     }
@@ -329,7 +348,7 @@ xwl_dmabuf_open_client(ClientPtr client, ScreenPtr screen,
     (void) screen;
     (void) provider;
 
-    if (!getenv("XWL_KBASE_OPEN_DEVICE")) {
+    if (!xwl_dmabuf_getenv("XWL_KBASE_OPEN_DEVICE")) {
         /* Default: refuse, like Lorie (Termux:X11), which registers
          * no open hook at all. The forked Mesa raw path is built for
          * exactly that: clients get their device from
@@ -707,11 +726,15 @@ xwl_dmabuf_registry_global(void *data, struct wl_registry *registry,
          * zwp_linux_dmabuf_v1 version 2. Binding version 1 makes
          * strict compositors (smithay) kill the connection with
          * "invalid method 3 (since 1 < 2)" on the first presented
-         * frame, so bind version 2 (every compositor in scope --
-         * weston, smithay -- advertises at least that). */
+         * frame, so do not bind below version 2 at all: leaving
+         * state->dmabuf NULL makes get_wl_buffer fall back to shm
+         * presentation. Every compositor in scope -- weston, smithay --
+         * advertises at least version 2.
+         */
+        if (version < 2)
+            return;
         state->dmabuf = wl_registry_bind(registry, id,
-                                         &zwp_linux_dmabuf_v1_interface,
-                                         version < 2 ? version : 2);
+                                         &zwp_linux_dmabuf_v1_interface, 2);
     }
 }
 
@@ -748,7 +771,7 @@ xwl_dmabuf_passthrough_init(ScreenPtr screen)
                                PRIVATE_SCREEN, 0))
         return FALSE;
 
-    if (!getenv("XWL_DMABUF_PASSTHROUGH"))
+    if (!xwl_dmabuf_getenv("XWL_DMABUF_PASSTHROUGH"))
         return TRUE;
 
     state = calloc(1, sizeof(*state));
