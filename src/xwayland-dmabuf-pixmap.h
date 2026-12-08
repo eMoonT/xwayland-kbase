@@ -31,6 +31,7 @@
  * store is a client-owned dma-buf (see xwayland-dmabuf-pixmap.c).
  */
 struct wl_buffer;
+struct zwp_linux_buffer_params_v1;
 
 struct xwl_dmabuf_pixmap {
     int fd;                     /* our dup of the client's dma-buf fd */
@@ -38,6 +39,8 @@ struct xwl_dmabuf_pixmap {
     uint32_t offset;
     uint64_t modifier;
     struct wl_buffer *buffer;   /* compositor buffer wrapping the dma-buf */
+    struct zwp_linux_buffer_params_v1 *params; /* kept until destroy so a late
+                                                * 'failed' event can reach us */
     Bool buffer_failed;         /* compositor rejected the dma-buf once */
     void *map;                  /* CPU mapping of the dma-buf, or NULL */
     size_t map_size;            /* length of map */

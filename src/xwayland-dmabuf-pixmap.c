@@ -134,6 +134,12 @@ xwl_dmabuf_buffer_release(void *data, struct wl_buffer *wl_buffer)
 {
     static unsigned release_count;
 
+    /* data is the pixmap; it is cleared to NULL in destroy_pixmap before
+     * wl_buffer_destroy so a late release never dereferences a freed
+     * pixmap. */
+    if (!data)
+        return;
+
     if (xwl_dmabuf_debug() && release_count < 3) {
         release_count++;
         ErrorF("xwayland-kbase: buffer of pixmap %p released by compositor\n",
@@ -167,10 +173,16 @@ xwl_dmabuf_params_failed(void *data,
                          struct zwp_linux_buffer_params_v1 *params)
 {
     PixmapPtr pixmap = data;
-    struct xwl_dmabuf_pixmap *priv = xwl_dmabuf_pixmap_get(pixmap);
+    struct xwl_dmabuf_pixmap *priv;
 
     (void) params;
 
+    /* Cleared to NULL in destroy_pixmap before the params proxy goes away,
+     * so a late failed does not dereference a freed pixmap. */
+    if (!pixmap)
+        return;
+
+    priv = xwl_dmabuf_pixmap_get(pixmap);
     if (!priv)
         return;
 
@@ -220,6 +232,14 @@ xwl_dmabuf_passthrough_get_wl_buffer(PixmapPtr pixmap)
     if (priv->buffer)
         return priv->buffer;
 
+    /* A previous create_immed that the compositor then rejected leaves the
+     * params proxy behind without a buffer; drop it before making a new one.
+     */
+    if (priv->params) {
+        zwp_linux_buffer_params_v1_destroy(priv->params);
+        priv->params = NULL;
+    }
+
     state = xwl_dmabuf_screen_get(pixmap->drawable.pScreen);
     if (!state || !state->dmabuf) {
         if (xwl_dmabuf_debug())
@@ -254,7 +274,16 @@ xwl_dmabuf_passthrough_get_wl_buffer(PixmapPtr pixmap)
         params,
         pixmap->drawable.width, pixmap->drawable.height,
         format, 0);
-    zwp_linux_buffer_params_v1_destroy(params);
+
+    /* Keep the params proxy alive instead of destroying it right away: when
+     * the compositor rejects the dma-buf it reports that with a 'failed'
+     * event on this object, and an immediate destroy() throws that event
+     * away. Without it priv->buffer_failed would never be set, the invalid
+     * wl_buffer would keep being handed out, and the client would stall with
+     * nothing in the log. It is destroyed with the pixmap (see
+     * xwl_dmabuf_destroy_pixmap).
+     */
+    priv->params = params;
 
     if (priv->buffer)
         wl_buffer_add_listener(priv->buffer,
@@ -592,8 +621,17 @@ xwl_dmabuf_destroy_pixmap(PixmapPtr pixmap)
     screen->DestroyPixmap = xwl_dmabuf_destroy_pixmap;
 
     if (priv && last_ref) {
-        if (priv->buffer)
+        if (priv->buffer) {
+            /* Detach our listener before destroying so a release that is
+             * already queued cannot call back into a pixmap that is about
+             * to be freed. */
+            wl_proxy_set_user_data((struct wl_proxy *) priv->buffer, NULL);
             wl_buffer_destroy(priv->buffer);
+        }
+        if (priv->params) {
+            wl_proxy_set_user_data((struct wl_proxy *) priv->params, NULL);
+            zwp_linux_buffer_params_v1_destroy(priv->params);
+        }
         if (priv->map)
             munmap(priv->map, priv->map_size);
         close(priv->fd);
@@ -695,6 +733,9 @@ xwl_dmabuf_passthrough_init(ScreenPtr screen)
 
     if (!dri3_screen_init(screen, &xwl_dmabuf_dri3_info)) {
         screen->DestroyPixmap = xwl_dmabuf_saved_destroy_pixmap;
+        dixSetPrivate(&screen->devPrivates,
+                      &xwl_dmabuf_screen_private_key, NULL);
+        free(state);
         ErrorF("xwayland-kbase: failed to register DRI3 passthrough\n");
         return FALSE;
     }
