@@ -107,7 +107,7 @@
  
 --- a/present/present.c
 +++ b/present/present.c
-@@ -72,9 +72,48 @@
+@@ -72,9 +72,68 @@
  {
      ScreenPtr   screen = drawable->pScreen;
      GCPtr       gc;
@@ -116,10 +116,12 @@
 +    BoxRec      box;
  
      gc = GetScratchGC(drawable->depth, screen);
+-    if (update) {
 +
 +    /* Clamp the copy to the area that exists in BOTH drawables. The
-+     * update region is expressed against the destination window and
-+     * can exceed the source pixmap when the two disagree on size
++     * update region is expressed against the source pixmap
++     * (presentproto: valid-area and update-area are pixmap
++     * relative) and can exceed it when the two disagree on size
 +     * (a compositor-driven resize racing queued presents); fb's
 +     * CopyArea clips against the destination only and would read
 +     * past the end of the source pixmap's storage -- fatal when the
@@ -127,36 +129,55 @@
 +     * the buffer size. GPU-backed (glamor) sources never exposed
 +     * this because they do not copy through fb at all.
 +     *
++     * Build the clip in pixmap coordinates, so the clip origin
++     * (x_off, y_off) applied below translates it to window
++     * coordinates exactly as upstream does with the update region:
++     * the destination window, seen from the pixmap, starts at
++     * (-x_off, -y_off). Building it in window coordinates and
++     * intersecting it with the pixmap-relative update -- then
++     * translating it a second time -- misplaces the clip whenever
++     * the present offset is non-zero, and lets the copy read past
++     * the source pixmap again.
++     *
 +     * The clip region is heap-allocated because ChangeClip with
 +     * CT_REGION takes ownership of the pointer (the scratch GC
 +     * frees it when the clip is reset to CT_NONE below).
 +     */
-+    box.x1 = 0;
-+    box.y1 = 0;
-+    box.x2 = drawable->width;
-+    box.y2 = drawable->height;
++    box.x1 = -x_off;
++    box.y1 = -y_off;
++    box.x2 = drawable->width - x_off;
++    box.y2 = drawable->height - y_off;
 +    clip = RegionCreate(&box, 1);
-+    box.x1 = x_off;
-+    box.y1 = y_off;
-+    box.x2 = x_off + pixmap->drawable.width;
-+    box.y2 = y_off + pixmap->drawable.height;
-+    RegionInit(&srcbox, &box, 1);
-+    RegionIntersect(clip, clip, &srcbox);
-+    RegionUninit(&srcbox);
-     if (update) {
-+        RegionIntersect(clip, clip, update);
-+        /* The caller's contract is that this function consumes the
-+         * update region (it used to be freed via the scratch GC's
-+         * clip); keep that contract now that the GC owns our clip.
++    if (clip) {
++        box.x1 = 0;
++        box.y1 = 0;
++        box.x2 = pixmap->drawable.width;
++        box.y2 = pixmap->drawable.height;
++        RegionInit(&srcbox, &box, 1);
++        RegionIntersect(clip, clip, &srcbox);
++        RegionUninit(&srcbox);
++        if (update) {
++            RegionIntersect(clip, clip, update);
++            /* The caller's contract is that this function consumes
++             * the update region (it used to be freed via the
++             * scratch GC's clip); keep that contract now that the
++             * GC owns our clip.
++             */
++            RegionDestroy(update);
++        }
++    } else if (update) {
++        /* RegionCreate failed (OOM): fall back to the upstream
++         * behaviour and hand the update region itself to the GC
++         * as the clip.
 +         */
-+        RegionDestroy(update);
++        clip = update;
 +    }
 +
-+    {
++    if (clip) {
          ChangeGCVal     changes[2];
  
          changes[0].val = x_off;
-@@ -82,7 +121,7 @@
+@@ -82,7 +141,7 @@
          ChangeGC(serverClient, gc,
                   GCClipXOrigin|GCClipYOrigin,
                   changes);
@@ -165,13 +186,12 @@
      }
      ValidateGC(drawable, gc);
      (void) (*gc->ops->CopyArea)(&pixmap->drawable,
-@@ -91,8 +130,7 @@
+@@ -91,7 +150,7 @@
                           0, 0,
                           pixmap->drawable.width, pixmap->drawable.height,
                           x_off, y_off);
 -    if (update)
--        (*gc->funcs->ChangeClip)(gc, CT_NONE, NULL, 0);
-+    (*gc->funcs->ChangeClip)(gc, CT_NONE, NULL, 0);
++    if (clip)
+         (*gc->funcs->ChangeClip)(gc, CT_NONE, NULL, 0);
      FreeScratchGC(gc);
  }
- 
