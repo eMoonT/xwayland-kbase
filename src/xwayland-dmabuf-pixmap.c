@@ -203,6 +203,26 @@ static const struct zwp_linux_buffer_params_v1_listener
     .failed = xwl_dmabuf_params_failed,
 };
 
+/* Map a pixmap depth to its wl_buffer format, like upstream
+ * wl_drm_format_for_depth() (hw/xwayland/xwayland-dmabuf.c). The depth
+ * selects the format, not the bpp: pixmap_from_fds requires bpp 32
+ * for every depth, so drm_format_for_depth(depth, bpp) labels even
+ * depth-24 pixmaps ARGB8888 and a compositor would treat unpainted
+ * (alpha 0) areas as transparent. Only depths 24/32 ever reach here.
+ */
+static uint32_t
+xwl_dmabuf_format_for_depth(int depth)
+{
+    switch (depth) {
+    case 24:
+        return DRM_FORMAT_XRGB8888;
+    case 32:
+        return DRM_FORMAT_ARGB8888;
+    default:
+        return 0;
+    }
+}
+
 struct wl_buffer *
 xwl_dmabuf_passthrough_get_wl_buffer(PixmapPtr pixmap)
 {
@@ -248,8 +268,7 @@ xwl_dmabuf_passthrough_get_wl_buffer(PixmapPtr pixmap)
         return NULL;
     }
 
-    format = drm_format_for_depth(pixmap->drawable.depth,
-                                  pixmap->drawable.bitsPerPixel);
+    format = xwl_dmabuf_format_for_depth(pixmap->drawable.depth);
     if (!format)
         return NULL;
 
@@ -349,6 +368,7 @@ xwl_dmabuf_pixmap_from_fds(ScreenPtr screen, CARD8 num_fds, const int *fds,
     struct xwl_dmabuf_pixmap *priv;
     PixmapPtr pixmap;
     int fd;
+    off_t size;
 
     /* Single-plane only; that is all the kbase WSI ever exports. */
     if (num_fds != 1 || fds[0] < 0) {
@@ -387,6 +407,32 @@ xwl_dmabuf_pixmap_from_fds(ScreenPtr screen, CARD8 num_fds, const int *fds,
     if (fd < 0)
         return NULL;
 
+    /* Query the dma-buf size up front: the bounds check below and
+     * the mmap further down both need it. The geometry the client
+     * claims must fit inside the buffer -- offsets[0] plus the last
+     * row's pixels -- otherwise the pixmap's pixel pointer would run
+     * past the end of the mapping and any read/write through it
+     * segfaults the server. Any X client controls offsets/strides,
+     * so this is not trusted input. A dma-buf that cannot report
+     * its size (size <= 0) keeps the previous flip-only behaviour
+     * instead of being rejected.
+     */
+    size = lseek(fd, 0, SEEK_END);
+    if (size > 0) {
+        uint64_t needed = (uint64_t) offsets[0] +
+            (uint64_t) strides[0] * (height - 1) +
+            (uint64_t) width * 4;
+
+        if (needed > (uint64_t) size) {
+            if (xwl_dmabuf_debug())
+                ErrorF("xwayland-kbase: pixmap_from_fds REJECT: geometry "
+                       "needs %llu bytes, dma-buf is %lld\n",
+                       (unsigned long long) needed, (long long) size);
+            close(fd);
+            return NULL;
+        }
+    }
+
     /* Create the pixmap with plain fb storage, bypassing the shm
      * CreatePixmap hook: an shm-backed pixmap would hand the present
      * code a second, always-empty wl_buffer in the flip check. The
@@ -421,8 +467,6 @@ xwl_dmabuf_pixmap_from_fds(ScreenPtr screen, CARD8 num_fds, const int *fds,
      * keep the pixmap flip-only instead of failing it.
      */
     {
-        off_t size = lseek(fd, 0, SEEK_END);
-
         if (size > 0) {
             void *map = mmap(NULL, (size_t) size,
                              PROT_READ | PROT_WRITE, MAP_SHARED,
