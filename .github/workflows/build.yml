@@ -22,7 +22,7 @@ jobs:
             libxau-dev libxdmcp-dev libfontenc-dev x11proto-dev \
             libdrm-dev libpixman-1-dev libxml2-dev libffi-dev \
             libexpat1-dev wayland-protocols mesa-common-dev dpkg-dev \
-            libudev-dev zstd libarchive-tools
+            libudev-dev zstd libarchive-tools patchelf
 
       - name: Build and package
         # build.sh builds its own wayland/xorgproto/wayland-protocols
