@@ -354,3 +354,172 @@
          ErrorF("%s\n", BUILDERSTRING);
  #endif
  }
+--- a/hw/xwayland/xwayland-present.c
++++ b/hw/xwayland/xwayland-present.c
+@@ -41,6 +41,9 @@
+ #include "xwayland-window.h"
+ #include "xwayland-window-buffers.h"
+ #include "xwayland-pixmap.h"
++#ifdef XWL_HAS_DMABUF_PASSTHROUGH
++#include "xwayland-dmabuf-pixmap.h"
++#endif
+ 
+ #include "tearing-control-v1-client-protocol.h"
+ #include "linux-drm-syncobj-v1-client-protocol.h"
+--- a/hw/xwayland/xwayland-present.c
++++ b/hw/xwayland/xwayland-present.c
+@@ -740,34 +740,126 @@
+     ScreenPtr screen = pixmap->drawable.pScreen;
+     PixmapPtr window_pixmap = screen->GetWindowPixmap(present_window);
+ 
+-    if (reason)
+-        *reason = PRESENT_FLIP_REASON_UNKNOWN;
+-
+-    if (!xwl_window)
+-        return FALSE;
+-
+-    xwl_present_maybe_set_reason(xwl_window, reason);
+-
+-    if (!crtc)
+-        return FALSE;
+-
+-    /* Source pixmap must align with window exactly */
+-    if (x_off || y_off)
+-        return FALSE;
+-
+-    /* Valid area must contain window (for simplicity for now just never flip when one is set). */
+-    if (valid)
+-        return FALSE;
+-
+-    /* Flip pixmap must have same dimensions as the window and its pixmap */
+-    if (present_window->drawable.width != pixmap->drawable.width ||
+-        present_window->drawable.height != pixmap->drawable.height ||
+-        pixmap->drawable.width != window_pixmap->drawable.width ||
+-        pixmap->drawable.height != window_pixmap->drawable.height)
+-        return FALSE;
+-
+-    if (!xwl_pixmap_get_wl_buffer(pixmap))
+-        return FALSE;
++    if (reason)
++        *reason = PRESENT_FLIP_REASON_UNKNOWN;
++
++    /* Diagnostic (kbase, direction #5 B2): log which flip check fails,
++     * XWL_DMABUF_DEBUG gated. The modifier is read through the
++     * passthrough getter when the backend is built in; 0 means "not a
++     * passthrough pixmap". Temporary: remove once the AFBC flip stall
++     * is root-caused.
++     */
++    {
++        static int flip_diag_debug = -1;
++        uint64_t flip_diag_mod = 0;
++        if (flip_diag_debug < 0) {
++            const char *e = getenv("XWL_DMABUF_DEBUG");
++            flip_diag_debug = (e && *e) ? 1 : 0;
++        }
++#ifdef XWL_HAS_DMABUF_PASSTHROUGH
++        {
++            struct xwl_dmabuf_pixmap *flip_diag_priv =
++                xwl_dmabuf_pixmap_get(pixmap);
++            if (flip_diag_priv)
++                flip_diag_mod = flip_diag_priv->modifier;
++        }
++#endif
++        if (flip_diag_debug) {
++            ErrorF("xwayland-kbase: flip check pixmap %p %ux%u "
++                   "win %ux%u winpix %ux%u x_off %d y_off %d valid %d "
++                   "modifier 0x%llx\n",
++                   (void *) pixmap,
++                   (unsigned) pixmap->drawable.width,
++                   (unsigned) pixmap->drawable.height,
++                   (unsigned) present_window->drawable.width,
++                   (unsigned) present_window->drawable.height,
++                   (unsigned) window_pixmap->drawable.width,
++                   (unsigned) window_pixmap->drawable.height,
++                   (int) x_off, (int) y_off, valid ? 1 : 0,
++                   (unsigned long long) flip_diag_mod);
++        }
++    }
++
++    if (!xwl_window) {
++        static int flip_diag_debug = -1;
++        if (flip_diag_debug < 0) {
++            const char *e = getenv("XWL_DMABUF_DEBUG");
++            flip_diag_debug = (e && *e) ? 1 : 0;
++        }
++        if (flip_diag_debug)
++            ErrorF("xwayland-kbase: flip check fail no-xwl-window\n");
++        return FALSE;
++    }
++
++    xwl_present_maybe_set_reason(xwl_window, reason);
++
++    if (!crtc) {
++        static int flip_diag_debug = -1;
++        if (flip_diag_debug < 0) {
++            const char *e = getenv("XWL_DMABUF_DEBUG");
++            flip_diag_debug = (e && *e) ? 1 : 0;
++        }
++        if (flip_diag_debug)
++            ErrorF("xwayland-kbase: flip check fail no-crtc\n");
++        return FALSE;
++    }
++
++    /* Source pixmap must align with window exactly */
++    if (x_off || y_off) {
++        static int flip_diag_debug = -1;
++        if (flip_diag_debug < 0) {
++            const char *e = getenv("XWL_DMABUF_DEBUG");
++            flip_diag_debug = (e && *e) ? 1 : 0;
++        }
++        if (flip_diag_debug)
++            ErrorF("xwayland-kbase: flip check fail offset x_off %d y_off %d\n",
++                   (int) x_off, (int) y_off);
++        return FALSE;
++    }
++
++    /* Valid area must contain window (for simplicity for now just never flip when one is set). */
++    if (valid) {
++        static int flip_diag_debug = -1;
++        if (flip_diag_debug < 0) {
++            const char *e = getenv("XWL_DMABUF_DEBUG");
++            flip_diag_debug = (e && *e) ? 1 : 0;
++        }
++        if (flip_diag_debug)
++            ErrorF("xwayland-kbase: flip check fail valid-set\n");
++        return FALSE;
++    }
++
++    /* Flip pixmap must have same dimensions as the window and its pixmap */
++    if (present_window->drawable.width != pixmap->drawable.width ||
++        present_window->drawable.height != pixmap->drawable.height ||
++        pixmap->drawable.width != window_pixmap->drawable.width ||
++        pixmap->drawable.height != window_pixmap->drawable.height) {
++        static int flip_diag_debug = -1;
++        if (flip_diag_debug < 0) {
++            const char *e = getenv("XWL_DMABUF_DEBUG");
++            flip_diag_debug = (e && *e) ? 1 : 0;
++        }
++        if (flip_diag_debug)
++            ErrorF("xwayland-kbase: flip check fail dims win %ux%u pix %ux%u winpix %ux%u\n",
++                   (unsigned) present_window->drawable.width,
++                   (unsigned) present_window->drawable.height,
++                   (unsigned) pixmap->drawable.width,
++                   (unsigned) pixmap->drawable.height,
++                   (unsigned) window_pixmap->drawable.width,
++                   (unsigned) window_pixmap->drawable.height);
++        return FALSE;
++    }
++
++    if (!xwl_pixmap_get_wl_buffer(pixmap)) {
++        static int flip_diag_debug = -1;
++        if (flip_diag_debug < 0) {
++            const char *e = getenv("XWL_DMABUF_DEBUG");
++            flip_diag_debug = (e && *e) ? 1 : 0;
++        }
++        if (flip_diag_debug)
++            ErrorF("xwayland-kbase: flip check fail no-wl-buffer\n");
++        return FALSE;
++    }
+ 
+     /* Window must be same region as toplevel window */
+     if ( !RegionEqual(&present_window->winSize, &toplvl_window->winSize) )
