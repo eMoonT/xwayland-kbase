@@ -573,6 +573,18 @@ xwl_dmabuf_pixmap_from_fds(ScreenPtr screen, CARD8 num_fds, const int *fds,
             } else if (map != MAP_FAILED) {
                 munmap(map, (size_t) size);
             }
+        } else if (xwl_dmabuf_is_afbc_modifier(modifier)) {
+            /* AFBC pixmaps are never mmap'd (compressed data), but the
+             * pixmap header must still carry the DRI3 stride so that
+             * DRI3 fence operations (FenceFromFD) and other paths that
+             * inspect the header see a consistent pixmap. Keep the fb
+             * allocation as the data pointer; the pixels are never
+             * CPU-accessed for AFBC (flip-only), so the fb allocation
+             * size is irrelevant.
+             */
+            screen->ModifyPixmapHeader(pixmap, width, height,
+                                       depth, bpp, strides[0],
+                                       pixmap->devPrivate.ptr);
         }
     }
 
