@@ -19,8 +19,9 @@
 #   --install  after building, copy the Xwayland binary to the system
 #              install dir (default /usr/lib/anland/xwayland-kbase/bin,
 #              override with XWL_INSTALL_DIR); uses sudo when the dir is
-#              not writable. The running X server keeps using the old
-#              binary until niri is restarted.
+#              not writable. Refuses to install while Xwayland is running:
+#              exit niri first, then re-run ./build.sh --install, then
+#              start niri again to run the new binary.
 set -eu
 
 XSERVER_COMMIT=8e980b3dfd9de7c2a4a5425558478ae223d826e8
@@ -177,6 +178,21 @@ echo
 echo "Built: $WORK/xserver/build/hw/xwayland/Xwayland"
 echo "Run with: LD_LIBRARY_PATH=$DEPS/lib XWL_DMABUF_PASSTHROUGH=1 XWL_KBASE_DEVICE=/dev/mali0"
 if [ $_install = 1 ]; then
+    # Do not replace the binary while the X server is running from it:
+    # exit niri first, then install, then start niri again.
+    if command -v pgrep >/dev/null 2>&1; then
+        _xwl_pids=$(pgrep -x Xwayland || true)
+    elif command -v pidof >/dev/null 2>&1; then
+        _xwl_pids=$(pidof Xwayland || true)
+    else
+        _xwl_pids=
+    fi
+    if [ -n "$_xwl_pids" ]; then
+        echo "Xwayland is still running (PID: $_xwl_pids)." >&2
+        echo "Exit niri first, then re-run ./build.sh --install." >&2
+        exit 1
+    fi
+    unset _xwl_pids
     _install_dir=${XWL_INSTALL_DIR:-/usr/lib/anland/xwayland-kbase/bin}
     _built=$WORK/xserver/build/hw/xwayland/Xwayland
     if [ -w "$_install_dir" ] || [ "$(id -u)" = 0 ]; then
@@ -187,6 +203,6 @@ if [ $_install = 1 ]; then
         sudo install -m 0755 "$_built" "$_install_dir/Xwayland"
     fi
     echo "Installed: $_install_dir/Xwayland"
-    echo "Restart niri for the running X server to pick up the new binary."
+    echo "Start niri to run the new X server."
     unset _install_dir _built
 fi
