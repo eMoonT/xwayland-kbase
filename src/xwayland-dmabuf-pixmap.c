@@ -144,6 +144,21 @@ static DestroyPixmapProcPtr xwl_dmabuf_saved_destroy_pixmap;
  */
 struct xwl_dmabuf_screen {
     struct zwp_linux_dmabuf_v1 *dmabuf;
+    /* Version of the linux-dmabuf global actually bound (2 or 3).
+     * Version 3 adds the modifier event, so only then can the
+     * (format, modifier) pair be pre-validated exactly; on version 2
+     * only the format is known. */
+    uint32_t dmabuf_version;
+    /* (format, modifier) pairs the compositor advertised via the
+     * linux-dmabuf global's format/modifier events. A bare format
+     * event is recorded as (format, INVALID). get_wl_buffer checks
+     * against this before create_immed. */
+    struct {
+        uint32_t format;
+        uint64_t modifier;
+    } *advertised;
+    size_t num_advertised;
+    size_t advertised_cap;
 };
 
 /* An environment variable counts as set only when it is present and
@@ -302,6 +317,65 @@ xwl_dmabuf_format_for_depth(int depth)
     }
 }
 
+/* Record one (format, modifier) pair the compositor advertised.
+ * Duplicates are ignored; the list is small (tens of entries) and
+ * lives for the server's lifetime. */
+static void
+xwl_dmabuf_record_advertised(struct xwl_dmabuf_screen *state,
+                             uint32_t format, uint64_t modifier)
+{
+    size_t i;
+
+    for (i = 0; i < state->num_advertised; i++) {
+        if (state->advertised[i].format == format &&
+            state->advertised[i].modifier == modifier)
+            return;
+    }
+
+    if (state->num_advertised == state->advertised_cap) {
+        size_t new_cap = state->advertised_cap ? state->advertised_cap * 2 : 16;
+        void *new_buf = realloc(state->advertised,
+                                new_cap * sizeof(*state->advertised));
+        if (!new_buf)
+            return;
+        state->advertised = new_buf;
+        state->advertised_cap = new_cap;
+    }
+
+    state->advertised[state->num_advertised].format = format;
+    state->advertised[state->num_advertised].modifier = modifier;
+    state->num_advertised++;
+}
+
+/* Direction #7: pre-validate (format, modifier) against what the
+ * compositor advertised, like upstream xwl_glamor_is_modifier_supported.
+ * A create_immed for a pair the compositor never offered can only come
+ * back as a failed event, so rejecting it here avoids the doomed import
+ * and falls back to the copy path. No events received yet means the
+ * compositor has not sent them (a get_wl_buffer may run before the
+ * bind roundtrip's events arrive): fail open and let the failed event
+ * catch a rejected import, rather than stalling the first frames. */
+static Bool
+xwl_dmabuf_is_advertised(struct xwl_dmabuf_screen *state,
+                         uint32_t format, uint64_t modifier)
+{
+    size_t i;
+
+    if (state->num_advertised == 0)
+        return TRUE;
+
+    for (i = 0; i < state->num_advertised; i++) {
+        if (state->advertised[i].format != format)
+            continue;
+        /* Version 2 has no modifier events: only the format is known,
+         * so any modifier is accepted. Version 3 records exact pairs. */
+        if (state->dmabuf_version < 3 ||
+            state->advertised[i].modifier == modifier)
+            return TRUE;
+    }
+    return FALSE;
+}
+
 struct wl_buffer *
 xwl_dmabuf_passthrough_get_wl_buffer(PixmapPtr pixmap)
 {
@@ -309,6 +383,7 @@ xwl_dmabuf_passthrough_get_wl_buffer(PixmapPtr pixmap)
     struct xwl_dmabuf_screen *state;
     struct zwp_linux_buffer_params_v1 *params;
     uint32_t format;
+    uint64_t wl_modifier;
 
     /* XWL_KBASE_NO_FLIP forces the Present copy path (which reads
      * the pixmap's CPU mapping of the dma-buf). Some compositors --
@@ -355,6 +430,25 @@ xwl_dmabuf_passthrough_get_wl_buffer(PixmapPtr pixmap)
     if (!format)
         return NULL;
 
+    /* The raw fd marker 1274 is not a layout: translate it to LINEAR
+     * before validating and before add(), as before. */
+    wl_modifier = priv->modifier ==
+        XWL_DMABUF_RAW_FD_MODIFIER ? DRM_FORMAT_MOD_LINEAR :
+        priv->modifier;
+
+    /* Direction #7: skip a create_immed the compositor is known to
+     * reject, and fall back to the copy path instead. */
+    if (!xwl_dmabuf_is_advertised(state, format, wl_modifier)) {
+        if (xwl_dmabuf_debug())
+            ErrorF("xwayland-kbase: get_wl_buffer: pixmap %p (%ux%u) "
+                   "format 0x%x modifier 0x%llx not advertised by "
+                   "compositor, falling back to copy\n",
+                   (void *) pixmap,
+                   pixmap->drawable.width, pixmap->drawable.height,
+                   format, (unsigned long long) wl_modifier);
+        return NULL;
+    }
+
     params = zwp_linux_dmabuf_v1_create_params(state->dmabuf);
     if (!params)
         return NULL;
@@ -362,16 +456,10 @@ xwl_dmabuf_passthrough_get_wl_buffer(PixmapPtr pixmap)
     zwp_linux_buffer_params_v1_add_listener(params,
                                             &xwl_dmabuf_params_listener,
                                             pixmap);
-    {
-        uint64_t wl_modifier = priv->modifier ==
-            XWL_DMABUF_RAW_FD_MODIFIER ? DRM_FORMAT_MOD_LINEAR :
-            priv->modifier;
-
-        zwp_linux_buffer_params_v1_add(params, priv->fd, 0,
-                                       priv->offset, priv->stride,
-                                       wl_modifier >> 32,
-                                       wl_modifier & 0xffffffff);
-    }
+    zwp_linux_buffer_params_v1_add(params, priv->fd, 0,
+                                   priv->offset, priv->stride,
+                                   wl_modifier >> 32,
+                                   wl_modifier & 0xffffffff);
     priv->buffer = zwp_linux_buffer_params_v1_create_immed(
         params,
         pixmap->drawable.width, pixmap->drawable.height,
@@ -794,6 +882,47 @@ static dri3_screen_info_rec xwl_dmabuf_dri3_info = {
     .get_drawable_modifiers = xwl_dmabuf_get_drawable_modifiers,
 };
 
+/* Direction #7: record what the compositor advertises, so
+ * get_wl_buffer can pre-validate before create_immed. A bare format
+ * event carries no modifier: record it as INVALID, which is what the
+ * compositor means when it sends a format without modifier events.
+ * Upstream leaves the format handler empty because it only binds
+ * version 3+; this backend also supports version 2, where only
+ * format events exist. */
+static void
+xwl_dmabuf_dmabuf_format(void *data,
+                         struct zwp_linux_dmabuf_v1 *dmabuf,
+                         uint32_t format)
+{
+    struct xwl_dmabuf_screen *state = data;
+
+    (void) dmabuf;
+
+    xwl_dmabuf_record_advertised(state, format, DRM_FORMAT_MOD_INVALID);
+}
+
+static void
+xwl_dmabuf_dmabuf_modifier(void *data,
+                           struct zwp_linux_dmabuf_v1 *dmabuf,
+                           uint32_t format,
+                           uint32_t modifier_hi,
+                           uint32_t modifier_lo)
+{
+    struct xwl_dmabuf_screen *state = data;
+
+    (void) dmabuf;
+
+    xwl_dmabuf_record_advertised(state, format,
+                                 ((uint64_t) modifier_hi << 32) |
+                                 (uint64_t) modifier_lo);
+}
+
+static const struct zwp_linux_dmabuf_v1_listener
+    xwl_dmabuf_dmabuf_listener = {
+    .format = xwl_dmabuf_dmabuf_format,
+    .modifier = xwl_dmabuf_dmabuf_modifier,
+};
+
 static void
 xwl_dmabuf_registry_global(void *data, struct wl_registry *registry,
                            uint32_t id, const char *interface,
@@ -810,11 +939,27 @@ xwl_dmabuf_registry_global(void *data, struct wl_registry *registry,
          * state->dmabuf NULL makes get_wl_buffer fall back to shm
          * presentation. Every compositor in scope -- weston, smithay --
          * advertises at least version 2.
-         */
+         *
+         * Bind version 3 when the compositor offers it: version 3
+         * adds the modifier event, which get_wl_buffer uses to
+         * pre-validate (format, modifier) before create_immed
+         * instead of sending a doomed import. Below version 3 only
+         * format events arrive, so only the format can be checked.
+         * create_immed itself is kept: switching to async create
+         * would crash xwayland-satellite, whose dispatch has
+         * Create {..} => todo!(). */
+        uint32_t bind_version;
+
         if (version < 2)
             return;
+        bind_version = version < 3 ? version : 3;
         state->dmabuf = wl_registry_bind(registry, id,
-                                         &zwp_linux_dmabuf_v1_interface, 2);
+                                         &zwp_linux_dmabuf_v1_interface,
+                                         bind_version);
+        state->dmabuf_version = bind_version;
+        zwp_linux_dmabuf_v1_add_listener(state->dmabuf,
+                                         &xwl_dmabuf_dmabuf_listener,
+                                         state);
     }
 }
 
@@ -892,6 +1037,7 @@ xwl_dmabuf_passthrough_init(ScreenPtr screen)
         screen->DestroyPixmap = xwl_dmabuf_saved_destroy_pixmap;
         dixSetPrivate(&screen->devPrivates,
                       &xwl_dmabuf_screen_private_key, NULL);
+        free(state->advertised);
         free(state);
         ErrorF("xwayland-kbase: failed to register DRI3 passthrough\n");
         return FALSE;
