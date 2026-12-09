@@ -354,3 +354,70 @@
          ErrorF("%s\n", BUILDERSTRING);
  #endif
  }
+--- a/miext/sync/misyncfd.c
++++ b/miext/sync/misyncfd.c
+@@ -46,11 +46,23 @@
+ int
+ miSyncInitFenceFromFD(DrawablePtr pDraw, SyncFence *pFence, int fd, BOOL initially_triggered)
+ 
+ {
+     SyncFdScreenPrivatePtr      priv = sync_fd_screen_priv(pDraw->pScreen);
+ 
++    if (getenv("XWL_DMABUF_DEBUG")) {
++        ErrorF("xwayland-kbase: fence from fd draw %p id 0x%lx screen %p priv %p fd %d\n",
++               (void *) pDraw, (unsigned long) pDraw->id,
++               (void *) pDraw->pScreen, (void *) priv, fd);
++    }
++
+     if (!priv)
+         return BadMatch;
+ 
+-    return (*priv->funcs.CreateFenceFromFd)(pDraw->pScreen, pFence, fd, initially_triggered);
++    {
++        int ret = (*priv->funcs.CreateFenceFromFd)(pDraw->pScreen, pFence, fd, initially_triggered);
++        if (getenv("XWL_DMABUF_DEBUG")) {
++            ErrorF("xwayland-kbase: fence from fd CreateFenceFromFd ret %d\n", ret);
++        }
++        return ret;
++    }
+ }
+--- a/dri3/dri3_request.c
++++ b/dri3/dri3_request.c
+@@ -299,26 +299,36 @@
+ 
+ static int
+ proc_dri3_fence_from_fd(ClientPtr client)
+ {
+     REQUEST(xDRI3FenceFromFDReq);
+     DrawablePtr drawable;
+     int fd;
+     int status;
+ 
+     SetReqFds(client, 1);
+     REQUEST_SIZE_MATCH(xDRI3FenceFromFDReq);
+     LEGAL_NEW_RESOURCE(stuff->fence, client);
+ 
+     status = dixLookupDrawable(&drawable, stuff->drawable, client, M_ANY, DixGetAttrAccess);
+-    if (status != Success)
++    if (status != Success) {
++        if (getenv("XWL_DMABUF_DEBUG")) {
++            ErrorF("xwayland-kbase: fence from fd lookup draw 0x%lx status %d\n",
++                   (unsigned long) stuff->drawable, status);
++        }
+         return status;
++    }
+ 
+     fd = ReadFdFromClient(client);
+     if (fd < 0)
+         return BadValue;
+ 
+     status = SyncCreateFenceFromFD(client, drawable, stuff->fence,
+                                    fd, stuff->initially_triggered);
+ 
++    if (getenv("XWL_DMABUF_DEBUG")) {
++        ErrorF("xwayland-kbase: fence from fd draw 0x%lx SyncCreate ret %d\n",
++               (unsigned long) stuff->drawable, status);
++    }
++
+     return status;
+ }
