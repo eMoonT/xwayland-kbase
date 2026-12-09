@@ -1,17 +1,19 @@
 --- a/meson_options.txt
 +++ b/meson_options.txt
-@@ -6,6 +6,8 @@
+@@ -6,6 +6,10 @@
         description: 'Enable Xwayland X server')
  option('glamor', type: 'combo', choices: ['true', 'false', 'auto'], value: 'auto',
         description: 'Enable glamor (default yes for Xorg/Xwayland builds)')
 +option('xwayland_dmabuf_passthrough', type: 'boolean', value: false,
 +       description: 'Enable Xwayland DRI3 dma-buf passthrough backend for GPUs without a DRM device (e.g. mali_kbase)')
++option('xwayland_kbase_version', type: 'string', value: '',
++       description: 'xwayland-kbase build version baked into Xwayland -version (e.g. 1.1.0-6fff10f); empty means no kbase version line')
  option('xwayland_ei', type: 'combo', choices: ['socket', 'portal', 'false', 'auto'],
         value: 'auto', description: 'Enable emulated input support on Xwayland')
  option('xnest', type: 'combo', choices: ['true', 'false', 'auto'], value: 'auto',
 --- a/include/meson.build
 +++ b/include/meson.build
-@@ -441,9 +441,11 @@
+@@ -441,9 +441,12 @@
                 configuration : xwin_data)
  
  build_xwayland_glamor = build_glamor and gbm_dep.found()
@@ -20,16 +22,20 @@
  xwayland_data = configuration_data()
  xwayland_data.set('XWL_HAS_GLAMOR', build_xwayland_glamor ? '1' : false)
 +xwayland_data.set('XWL_HAS_DMABUF_PASSTHROUGH', build_xwayland_dmabuf_passthrough ? '1' : false)
++xwayland_data.set_quoted('XWL_KBASE_VERSION', get_option('xwayland_kbase_version'))
  xwayland_data.set('XWL_HAS_LIBDECOR', have_libdecor ? '1' : false)
  xwayland_data.set('XWL_HAS_XWAYLAND_EXTENSION', xwaylandproto_dep.found() ? '1' : false)
  xwayland_data.set('XWL_HAS_EI', build_ei)
 --- a/include/xwayland-config.h.meson.in
 +++ b/include/xwayland-config.h.meson.in
-@@ -7,6 +7,8 @@
+@@ -7,6 +7,11 @@
  /* Build glamor support for Xwayland */
  #mesondefine XWL_HAS_GLAMOR
  
 +#mesondefine XWL_HAS_DMABUF_PASSTHROUGH
++
++/* xwayland-kbase build version (release + short commit), shown by -version */
++#define XWL_KBASE_VERSION @XWL_KBASE_VERSION@
 +
  /* Build Xwayland with libdecor support*/
  #mesondefine XWL_HAS_LIBDECOR
@@ -330,3 +336,21 @@
      FreeScratchGC(gc);
  }
  
+
+--- a/hw/xwayland/xwayland.c
++++ b/hw/xwayland/xwayland.c
+@@ -133,10 +133,14 @@ xwl_show_version(void)
+ static void
+ xwl_show_version(void)
+ {
+     ErrorF("%s Xwayland %s (%d)\n", VENDOR_NAME, VENDOR_MAN_VERSION, VENDOR_RELEASE);
+     ErrorF("X Protocol Version %d, Revision %d\n", X_PROTOCOL, X_PROTOCOL_REVISION);
++#ifdef XWL_KBASE_VERSION
++    if (XWL_KBASE_VERSION[0] != '\0')
++        ErrorF("xwayland-kbase %s\n", XWL_KBASE_VERSION);
++#endif
+ #if defined(BUILDERSTRING)
+     if (strlen(BUILDERSTRING))
+         ErrorF("%s\n", BUILDERSTRING);
+ #endif
+ }

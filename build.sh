@@ -97,7 +97,8 @@ fi
 for f in meson_options.txt include/meson.build \
          include/xwayland-config.h.meson.in hw/xwayland/meson.build \
          hw/xwayland/xwayland-screen.c hw/xwayland/xwayland-pixmap.c \
-         hw/xwayland/xwayland-present.c present/present.c; do
+         hw/xwayland/xwayland.c hw/xwayland/xwayland-present.c \
+         present/present.c; do
     cp "$WORK/xserver-pristine/$f" "$WORK/xserver/$f"
 done
 rm -f "$WORK/xserver/hw/xwayland/xwayland-dmabuf-pixmap.c" \
@@ -113,9 +114,29 @@ for p in "$ROOT"/patches/*.patch; do
     patch -p1 -s --batch < "$p"
 done
 
+# kbase version baked into the binary (shown by `Xwayland -version`):
+# an explicit XWL_VERSION wins; otherwise the nearest git tag; else
+# 1.0.0. A short commit is appended when git can provide one, so a dev
+# build from main is distinguishable from the release it follows.
+# The string has no spaces, so it is safe inside XSERVER_OPTS below.
+if [ -n "${XWL_VERSION:-}" ]; then
+    _kbase_ver=${XWL_VERSION#v}
+elif command -v git >/dev/null 2>&1 && \
+     _kbase_tag=$(git -C "$ROOT" describe --tags --abbrev=0 2>/dev/null); then
+    _kbase_ver=${_kbase_tag#v}
+else
+    _kbase_ver=1.0.0
+fi
+if command -v git >/dev/null 2>&1 && \
+   _kbase_commit=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null); then
+    _kbase_ver="$_kbase_ver-$_kbase_commit"
+fi
+unset _kbase_tag _kbase_commit
 XSERVER_OPTS="-Dxwayland=true -Dxorg=false -Dxnest=false -Dxephyr=false
 -Dxvfb=false -Dglamor=false -Dxwayland_dmabuf_passthrough=true
--Dglx=true -Dsystemd_logind=false -Ddpms=false"
+-Dglx=true -Dsystemd_logind=false -Ddpms=false
+-Dxwayland_kbase_version=$_kbase_ver"
+unset _kbase_ver
 # Bake in the *target's* XKB layout instead of meson's prefix defaults
 # (/usr/local/share/X11/xkb, /usr/local/bin/xkbcomp). With the defaults the
 # server aborts at startup on any distro that keeps xkeyboard-config under
