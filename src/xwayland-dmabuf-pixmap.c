@@ -201,15 +201,30 @@ xwl_dmabuf_params_failed(void *data,
     if (!priv)
         return;
 
-    /* Only mark the pixmap: the wl_buffer may already have been handed
-     * to the present/window code, and destroying a proxy that other
-     * layers still reference (or that the compositor still has attached)
-     * is a use-after-free. The buffer is destroyed with the pixmap; the
-     * flag just keeps it from being handed out again.
+    /* Mark the pixmap, but do not destroy the buffer or the params proxy
+     * here: the wl_buffer may already have been handed to the
+     * present/window code, and destroying a proxy that other layers still
+     * reference (or that the compositor still has attached) is a
+     * use-after-free. The buffer is destroyed with the pixmap; the flag
+     * just keeps it from being handed out again.
      */
     ErrorF("xwayland-kbase: compositor rejected dma-buf of pixmap %p, "
            "no longer handing it out\n", (void *) pixmap);
     priv->buffer_failed = TRUE;
+
+    /* Fallback completion (issue #5 Problem 1): if a flip is already in
+     * flight for this pixmap, the compositor will never release the
+     * rejected buffer, so that flip would sit in flip_queue forever and
+     * the client would hang waiting for PresentCompleteNotify /
+     * PresentIdleNotify until timeout. Invoke the pixmap's buffer release
+     * callback now, exactly as a normal wl_buffer.release would:
+     * xwl_present_buffer_release sends PresentIdleNotify and frees the
+     * queued flip. If no flip is in flight (no callback registered)
+     * this is a no-op. This must be the last thing done here: the
+     * callback may destroy the pixmap (dropping the Present reference),
+     * so neither pixmap nor priv may be touched after it.
+     */
+    xwl_pixmap_buffer_release_cb(pixmap, priv->buffer);
 }
 
 static const struct zwp_linux_buffer_params_v1_listener
