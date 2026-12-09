@@ -523,3 +523,59 @@
  
      /* Window must be same region as toplevel window */
      if ( !RegionEqual(&present_window->winSize, &toplvl_window->winSize) )
+--- a/present/present_vblank.c
++++ b/present/present_vblank.c
+@@ -24,2 +24,9 @@
+ #include "present_priv.h"
+ #include <unistd.h>
++
++/* Diagnostic (kbase, direction #5 B2): present_vblank_create logs
++ * whether the Present core even attempts a flip. The passthrough
++ * getter is included by relative path (same as present.c) and is
++ * safe when the backend is disabled (returns NULL).
++ */
++#include "../hw/xwayland/xwayland-dmabuf-pixmap.h"
+--- a/present/present_vblank.c
++++ b/present/present_vblank.c
+@@ -117,6 +117,38 @@
+     vblank->has_suboptimal = (options & PresentOptionSuboptimal);
+-    if (pixmap != NULL &&
+-        !(options & PresentOptionCopy) &&
+-        screen_priv->check_flip) {
++    /* Diagnostic (kbase, direction #5 B2): log the flip gate inputs.
++     * XWL_DMABUF_DEBUG gated. options bit PresentOptionCopy, when set,
++     * makes the Present core skip check_flip entirely (straight to
++     * copy). Temporary: remove once the AFBC flip stall is root-caused.
++     */
++    {
++        static int vblank_diag_debug = -1;
++        uint64_t vblank_diag_mod = 0;
++        if (vblank_diag_debug < 0) {
++            const char *e = getenv("XWL_DMABUF_DEBUG");
++            vblank_diag_debug = (e && *e) ? 1 : 0;
++        }
++        if (pixmap) {
++            struct xwl_dmabuf_pixmap *vblank_diag_priv =
++                xwl_dmabuf_pixmap_get(pixmap);
++            if (vblank_diag_priv)
++                vblank_diag_mod = vblank_diag_priv->modifier;
++        }
++        if (vblank_diag_debug) {
++            ErrorF("xwayland-kbase: vblank flip gate pixmap %p %ux%u "
++                   "options 0x%x copy-opt %d has-check-flip %d "
++                   "modifier 0x%llx\n",
++                   (void *) pixmap,
++                   pixmap ? (unsigned) pixmap->drawable.width : 0,
++                   pixmap ? (unsigned) pixmap->drawable.height : 0,
++                   (unsigned) options,
++                   (options & PresentOptionCopy) ? 1 : 0,
++                   screen_priv->check_flip ? 1 : 0,
++                   (unsigned long long) vblank_diag_mod);
++        }
++    }
++
++    if (pixmap != NULL &&
++        !(options & PresentOptionCopy) &&
++        screen_priv->check_flip) {
+         if (msc_is_after(target_msc, crtc_msc) &&
+             screen_priv->check_flip (target_crtc, window, pixmap, TRUE, valid, x_off, y_off, &reason))
