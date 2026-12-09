@@ -84,6 +84,53 @@
  * the compositor, which would not know the marker. */
 #define XWL_DMABUF_RAW_FD_MODIFIER 1274
 
+/* AFBC modifiers proven importable by niri on this stack (direction #5,
+ * B0/B1 2026-12-09): niri's zwp_linux_dmabuf_v1 (v3) advertises these
+ * seven AFBC variants for XRGB8888/ARGB8888, and a native Wayland vkcube
+ * using one of them renders (rc=0), so the compositor imports them.
+ * Only these seven are advertised and accepted. The plain 32x8|SPARSE
+ * (0x42) and the U-interleaved/64K modifiers are NOT advertised by niri
+ * for these formats and are deliberately left out: advertising a
+ * modifier the compositor cannot import turns working clients into
+ * failed imports. Values are the raw DRM fourcc codes (ARM vendor
+ * 0x08); see the probe plan's modifier table for the derivation. */
+static const uint64_t xwl_dmabuf_afbc_modifiers[] = {
+    0x0800000000000041ULL, /* AFBC 16x16 | SPARSE */
+    0x0800000000000051ULL, /* AFBC 16x16 | YTR | SPARSE */
+    0x0800000000000061ULL, /* AFBC 16x16 | SPLIT | SPARSE */
+    0x0800000000000341ULL, /* AFBC 16x16 | SPARSE | TILED | SC */
+    0x0800000000000351ULL, /* AFBC 16x16 | YTR | SPARSE | TILED | SC */
+    0x0800000000000062ULL, /* AFBC 32x8 | SPLIT | SPARSE */
+    0x0800000000000072ULL, /* AFBC 32x8 | YTR | SPLIT | SPARSE */
+};
+
+/* Modifiers advertised for XRGB8888/ARGB8888: INVALID and LINEAR plus
+ * the seven proven AFBC variants above. get_modifiers and
+ * get_drawable_modifiers share this one list. */
+static const uint64_t xwl_dmabuf_supported_modifiers[] = {
+    DRM_FORMAT_MOD_INVALID,
+    DRM_FORMAT_MOD_LINEAR,
+    0x0800000000000041ULL, /* AFBC 16x16 | SPARSE */
+    0x0800000000000051ULL, /* AFBC 16x16 | YTR | SPARSE */
+    0x0800000000000061ULL, /* AFBC 16x16 | SPLIT | SPARSE */
+    0x0800000000000341ULL, /* AFBC 16x16 | SPARSE | TILED | SC */
+    0x0800000000000351ULL, /* AFBC 16x16 | YTR | SPARSE | TILED | SC */
+    0x0800000000000062ULL, /* AFBC 32x8 | SPLIT | SPARSE */
+    0x0800000000000072ULL, /* AFBC 32x8 | YTR | SPLIT | SPARSE */
+};
+
+static Bool
+xwl_dmabuf_is_afbc_modifier(uint64_t modifier)
+{
+    size_t i;
+
+    for (i = 0; i < ARRAY_SIZE(xwl_dmabuf_afbc_modifiers); i++) {
+        if (modifier == xwl_dmabuf_afbc_modifiers[i])
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static DevPrivateKeyRec xwl_dmabuf_pixmap_private_key;
 static DevPrivateKeyRec xwl_dmabuf_screen_private_key;
 
@@ -419,7 +466,8 @@ xwl_dmabuf_pixmap_from_fds(ScreenPtr screen, CARD8 num_fds, const int *fds,
     }
     if (modifier != DRM_FORMAT_MOD_INVALID &&
         modifier != DRM_FORMAT_MOD_LINEAR &&
-        modifier != XWL_DMABUF_RAW_FD_MODIFIER) {
+        modifier != XWL_DMABUF_RAW_FD_MODIFIER &&
+        !xwl_dmabuf_is_afbc_modifier(modifier)) {
         if (xwl_dmabuf_debug())
             ErrorF("xwayland-kbase: pixmap_from_fds REJECT: modifier "
                    "0x%llx (%ux%u)\n",
@@ -499,9 +547,16 @@ xwl_dmabuf_pixmap_from_fds(ScreenPtr screen, CARD8 num_fds, const int *fds,
      * pixels. Raw-mode dma-bufs are directly mmap-able by design
      * (that is what the 1274 marker promises); if a buffer is not,
      * keep the pixmap flip-only instead of failing it.
+     *
+     * AFBC dma-bufs are never mapped: the mapping would hold
+     * compressed AFBC data, and the Present copy path reads the
+     * pixmap as LINEAR pixels, which would show garbage. An AFBC
+     * pixmap is flip-only by construction (the compositor imports
+     * the AFBC buffer directly, direction #5 B1); if flip is
+     * unavailable the pixmap simply has no CPU pixels to copy.
      */
     {
-        if (size > 0) {
+        if (size > 0 && !xwl_dmabuf_is_afbc_modifier(modifier)) {
             void *map = mmap(NULL, (size_t) size,
                              PROT_READ | PROT_WRITE, MAP_SHARED,
                              fd, 0);
@@ -608,10 +663,6 @@ static int
 xwl_dmabuf_get_modifiers(ScreenPtr screen, uint32_t format,
                          uint32_t *num_modifiers, uint64_t **modifiers)
 {
-    static const uint64_t supported_modifiers[] = {
-        DRM_FORMAT_MOD_INVALID,
-        DRM_FORMAT_MOD_LINEAR,
-    };
     uint64_t *copy;
 
     (void) screen;
@@ -626,13 +677,15 @@ xwl_dmabuf_get_modifiers(ScreenPtr screen, uint32_t format,
      * but it is part of the same ownership contract: keep it heap
      * allocated so the cache never references read-only data.
      */
-    copy = calloc(ARRAY_SIZE(supported_modifiers), sizeof(*copy));
+    copy = calloc(ARRAY_SIZE(xwl_dmabuf_supported_modifiers),
+                  sizeof(*copy));
     if (!copy)
         return FALSE;
 
-    memcpy(copy, supported_modifiers, sizeof(supported_modifiers));
+    memcpy(copy, xwl_dmabuf_supported_modifiers,
+           sizeof(xwl_dmabuf_supported_modifiers));
 
-    *num_modifiers = ARRAY_SIZE(supported_modifiers);
+    *num_modifiers = ARRAY_SIZE(xwl_dmabuf_supported_modifiers);
     *modifiers = copy;
     return TRUE;
 }
@@ -649,10 +702,6 @@ xwl_dmabuf_get_drawable_modifiers(DrawablePtr draw, uint32_t format,
      * because its clients use the fork's raw mode, which skips this
      * negotiation.) Advertise the same set as get_modifiers.
      */
-    static const uint64_t supported_modifiers[] = {
-        DRM_FORMAT_MOD_INVALID,
-        DRM_FORMAT_MOD_LINEAR,
-    };
     uint64_t *copy;
 
     (void) draw;
@@ -666,13 +715,15 @@ xwl_dmabuf_get_drawable_modifiers(DrawablePtr draw, uint32_t format,
     /* This array is free()d by the core after the reply is written
      * (proc_dri3_get_supported_modifiers), so it must be owned.
      */
-    copy = calloc(ARRAY_SIZE(supported_modifiers), sizeof(*copy));
+    copy = calloc(ARRAY_SIZE(xwl_dmabuf_supported_modifiers),
+                  sizeof(*copy));
     if (!copy)
         return FALSE;
 
-    memcpy(copy, supported_modifiers, sizeof(supported_modifiers));
+    memcpy(copy, xwl_dmabuf_supported_modifiers,
+           sizeof(xwl_dmabuf_supported_modifiers));
 
-    *num_modifiers = ARRAY_SIZE(supported_modifiers);
+    *num_modifiers = ARRAY_SIZE(xwl_dmabuf_supported_modifiers);
     *modifiers = copy;
     return TRUE;
 }
