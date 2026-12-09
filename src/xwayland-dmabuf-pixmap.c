@@ -70,6 +70,8 @@
 #include "xwayland-pixmap.h"
 #include "xwayland-screen.h"
 
+#include "../../miext/sync/misyncshm.h"
+
 #include "linux-dmabuf-unstable-v1-client-protocol.h"
 
 #include "xwayland-dmabuf-pixmap.h"
@@ -848,6 +850,16 @@ xwl_dmabuf_passthrough_init(ScreenPtr screen)
     if (!dixRegisterPrivateKey(&xwl_dmabuf_screen_private_key,
                                PRIVATE_SCREEN, 0))
         return FALSE;
+
+    /* Ensure the DRI3 shm-fence (Sync) screen private is set up: the
+     * glamor sync init is supposed to call miSyncShmScreenInit, but on
+     * this stack the fence private is NULL (FenceFromFD returns
+     * BadMatch), so DRI3 fences can never be created. Calling it here
+     * is idempotent -- miSyncFdScreenInit returns FALSE if the screen
+     * was already initialized, and miSyncShmScreenInit propagates
+     * that without disturbing the existing setup.
+     */
+    miSyncShmScreenInit(screen);
 
     if (!xwl_dmabuf_getenv("XWL_DMABUF_PASSTHROUGH"))
         return TRUE;
