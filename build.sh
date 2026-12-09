@@ -14,7 +14,13 @@
 # the server also needs the distro Mesa DRI drivers (swrast) for its
 # server-side GLX provider.
 #
-# Usage: ./build.sh [--clean]
+# Usage: ./build.sh [--clean] [--install]
+#   --clean    drop the xserver tree and rebuild from the pristine tarball
+#   --install  after building, copy the Xwayland binary to the system
+#              install dir (default /usr/lib/anland/xwayland-kbase/bin,
+#              override with XWL_INSTALL_DIR); uses sudo when the dir is
+#              not writable. The running X server keeps using the old
+#              binary until niri is restarted.
 set -eu
 
 XSERVER_COMMIT=8e980b3dfd9de7c2a4a5425558478ae223d826e8
@@ -61,7 +67,17 @@ if need wayland-protocols 1.38; then
     build_dep wayland-protocols https://gitlab.freedesktop.org/wayland/wayland-protocols.git
 fi
 
-if [ "${1:-}" = "--clean" ]; then
+_clean=0
+_install=0
+for _arg in "$@"; do
+    case $_arg in
+        --clean) _clean=1 ;;
+        --install) _install=1 ;;
+        *) echo "unknown argument: $_arg" >&2; exit 1 ;;
+    esac
+done
+unset _arg
+if [ $_clean = 1 ]; then
     rm -rf "$WORK/xserver" "$WORK/xserver-pristine"
 fi
 # The xserver sources come from GitLab's archive tarball of the pinned
@@ -160,3 +176,17 @@ ninja -C build hw/xwayland/Xwayland
 echo
 echo "Built: $WORK/xserver/build/hw/xwayland/Xwayland"
 echo "Run with: LD_LIBRARY_PATH=$DEPS/lib XWL_DMABUF_PASSTHROUGH=1 XWL_KBASE_DEVICE=/dev/mali0"
+if [ $_install = 1 ]; then
+    _install_dir=${XWL_INSTALL_DIR:-/usr/lib/anland/xwayland-kbase/bin}
+    _built=$WORK/xserver/build/hw/xwayland/Xwayland
+    if [ -w "$_install_dir" ] || [ "$(id -u)" = 0 ]; then
+        mkdir -p "$_install_dir"
+        install -m 0755 "$_built" "$_install_dir/Xwayland"
+    else
+        sudo mkdir -p "$_install_dir"
+        sudo install -m 0755 "$_built" "$_install_dir/Xwayland"
+    fi
+    echo "Installed: $_install_dir/Xwayland"
+    echo "Restart niri for the running X server to pick up the new binary."
+    unset _install_dir _built
+fi
