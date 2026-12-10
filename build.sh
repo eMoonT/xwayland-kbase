@@ -195,9 +195,11 @@ if [ $_install = 1 ]; then
     # Do not replace the binary while the X server is running from it:
     # exit niri first, then install, then start niri again.
     if command -v pgrep >/dev/null 2>&1; then
-        _xwl_pids=$(pgrep -x Xwayland || true)
+        # the server runs as Xwayland.bin (the wrapper exec -a Xwayland ...),
+        # so match both the comm name and the full command line.
+        _xwl_pids=$(pgrep -f '[X]wayland(\.bin)?( |$)' || true)
     elif command -v pidof >/dev/null 2>&1; then
-        _xwl_pids=$(pidof Xwayland || true)
+        _xwl_pids=$(pidof Xwayland.bin Xwayland 2>/dev/null || true)
     else
         _xwl_pids=
     fi

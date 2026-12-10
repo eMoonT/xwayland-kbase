@@ -137,6 +137,7 @@ static DevPrivateKeyRec xwl_dmabuf_pixmap_private_key;
 static DevPrivateKeyRec xwl_dmabuf_screen_private_key;
 
 static DestroyPixmapProcPtr xwl_dmabuf_saved_destroy_pixmap;
+static Bool (*xwl_dmabuf_saved_close_screen)(ScreenPtr screen);
 
 /* Per-screen backend state. The stock xwl_screen->dmabuf is only set up
  * by the glamor/GBM dmabuf feedback code, so the passthrough backend
@@ -872,6 +873,33 @@ xwl_dmabuf_destroy_pixmap(PixmapPtr pixmap)
     return ret;
 }
 
+/* Release the per-screen backend state on server teardown (or a Xwayland
+ * reset). Without this the advertised (format,modifier) array and the
+ * linux-dmabuf proxy leak, and a reset re-runs xwl_dmabuf_passthrough_init
+ * which re-registers the same private keys -- dixRegisterPrivateKey would
+ * then fail and the backend would silently not come up. Clear our private
+ * and free the state BEFORE chaining, so the normal close path never sees
+ * a dangling pointer.
+ */
+static Bool
+xwl_dmabuf_close_screen(ScreenPtr screen)
+{
+    struct xwl_dmabuf_screen *state = xwl_dmabuf_screen_get(screen);
+
+    screen->CloseScreen = xwl_dmabuf_saved_close_screen;
+
+    if (state) {
+        dixSetPrivate(&screen->devPrivates,
+                      &xwl_dmabuf_screen_private_key, NULL);
+        if (state->dmabuf)
+            zwp_linux_dmabuf_v1_destroy(state->dmabuf);
+        free(state->advertised);
+        free(state);
+    }
+
+    return screen->CloseScreen(screen);
+}
+
 static dri3_screen_info_rec xwl_dmabuf_dri3_info = {
     .version = 2,
     .open_client = xwl_dmabuf_open_client,
@@ -956,6 +984,8 @@ xwl_dmabuf_registry_global(void *data, struct wl_registry *registry,
         state->dmabuf = wl_registry_bind(registry, id,
                                          &zwp_linux_dmabuf_v1_interface,
                                          bind_version);
+        if (!state->dmabuf)
+            return;
         state->dmabuf_version = bind_version;
         zwp_linux_dmabuf_v1_add_listener(state->dmabuf,
                                          &xwl_dmabuf_dmabuf_listener,
@@ -1032,9 +1062,12 @@ xwl_dmabuf_passthrough_init(ScreenPtr screen)
 
     xwl_dmabuf_saved_destroy_pixmap = screen->DestroyPixmap;
     screen->DestroyPixmap = xwl_dmabuf_destroy_pixmap;
+    xwl_dmabuf_saved_close_screen = screen->CloseScreen;
+    screen->CloseScreen = xwl_dmabuf_close_screen;
 
     if (!dri3_screen_init(screen, &xwl_dmabuf_dri3_info)) {
         screen->DestroyPixmap = xwl_dmabuf_saved_destroy_pixmap;
+        screen->CloseScreen = xwl_dmabuf_saved_close_screen;
         dixSetPrivate(&screen->devPrivates,
                       &xwl_dmabuf_screen_private_key, NULL);
         free(state->advertised);

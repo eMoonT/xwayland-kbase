@@ -51,6 +51,13 @@ ROOT=$(cd -- "$ROOT/.." && pwd)
 export LD_LIBRARY_PATH="$ROOT/deps/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export XWL_DMABUF_PASSTHROUGH=1
 export XWL_KBASE_DEVICE="${XWL_KBASE_DEVICE:-${PANVK_KBASE_DEVICE:-/dev/mali0}}"
+# README pins the copy path: xwayland-satellite never releases flipped
+# dma-buf buffers, so flip starves the client's swapchain after one round and
+# the window freezes. Default to copy; set XWL_KBASE_ALLOW_FLIP=1 to opt back
+# into flip for testing.
+if [ -z "${XWL_KBASE_ALLOW_FLIP:-}" ]; then
+    export XWL_KBASE_NO_FLIP=1
+fi
 
 unset DISPLAY
 export NODEVICE_SELECT=1
