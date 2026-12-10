@@ -664,16 +664,19 @@ xwl_dmabuf_pixmap_from_fds(ScreenPtr screen, CARD8 num_fds, const int *fds,
                 munmap(map, (size_t) size);
             }
         } else if (xwl_dmabuf_is_afbc_modifier(modifier)) {
-            /* AFBC pixmaps are never mmap'd (compressed data), but the
-             * pixmap header must still carry the DRI3 stride so that
-             * DRI3 fence operations (FenceFromFD) and other paths that
-             * inspect the header see a consistent pixmap. Keep the fb
-             * allocation as the data pointer; the pixels are never
-             * CPU-accessed for AFBC (flip-only), so the fb allocation
-             * size is irrelevant.
+            /* AFBC pixmaps are never mmap'd (compressed data) and are
+             * flip-only. Keep the fb allocation's OWN pitch (devKind)
+             * instead of the client's strides[0]: the backing store is
+             * fbCreatePixmap's width*4 buffer, and storing a larger
+             * client stride in the header makes any fb/GetImage read
+             * (e.g. the copy path when flip is unavailable) run past
+             * the end of that buffer. The client stride is still kept
+             * in priv->stride for fds_from_pixmap. The pixels are never
+             * CPU-accessed for AFBC, so devKind only needs to stay
+             * consistent with the backing allocation.
              */
             screen->ModifyPixmapHeader(pixmap, width, height,
-                                       depth, bpp, strides[0],
+                                       depth, bpp, pixmap->devKind,
                                        pixmap->devPrivate.ptr);
         }
     }
@@ -996,18 +999,19 @@ xwl_dmabuf_passthrough_init(ScreenPtr screen)
                                PRIVATE_SCREEN, 0))
         return FALSE;
 
+    if (!xwl_dmabuf_getenv("XWL_DMABUF_PASSTHROUGH"))
+        return TRUE;
+
     /* Ensure the DRI3 shm-fence (Sync) screen private is set up: the
      * glamor sync init is supposed to call miSyncShmScreenInit, but on
      * this stack the fence private is NULL (FenceFromFD returns
      * BadMatch), so DRI3 fences can never be created. Calling it here
      * is idempotent -- miSyncFdScreenInit returns FALSE if the screen
      * was already initialized, and miSyncShmScreenInit propagates
-     * that without disturbing the existing setup.
+     * that without disturbing the existing setup. Done only past the
+     * env gate above, so a server without the backend stays untouched.
      */
     miSyncShmScreenInit(screen);
-
-    if (!xwl_dmabuf_getenv("XWL_DMABUF_PASSTHROUGH"))
-        return TRUE;
 
     state = calloc(1, sizeof(*state));
     if (!state)

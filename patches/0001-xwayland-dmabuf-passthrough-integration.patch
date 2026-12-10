@@ -113,27 +113,7 @@
  
 --- a/present/present.c
 +++ b/present/present.c
-@@ -23,6 +23,19 @@
- 
- #include "present_priv.h"
- #include <gcstruct.h>
-+#include <errno.h>
-+#include <poll.h>
-+
-+/* Sync probe (kbase, direction #4 Step 1): the probe in
-+ * present_copy_region below reads the dma-buf fd of a passthrough
-+ * pixmap through the hw/xwayland backend's getter. The present
-+ * library's include path does not contain hw/xwayland, so the
-+ * header is included by a path relative to this file; this keeps
-+ * the change confined to present.c. The getter is safe to call
-+ * even when the backend is disabled (it returns NULL, and the
-+ * backend registers its private keys unconditionally at init).
-+ */
-+#include "../hw/xwayland/xwayland-dmabuf-pixmap.h"
- 
- uint32_t
- present_query_capabilities(RRCrtcPtr crtc)
-@@ -72,9 +85,127 @@
+@@ -72,9 +72,127 @@
  {
      ScreenPtr   screen = drawable->pScreen;
      GCPtr       gc;
@@ -262,7 +242,7 @@
          ChangeGCVal     changes[2];
  
          changes[0].val = x_off;
-@@ -82,17 +213,71 @@
+@@ -82,17 +200,49 @@
          ChangeGC(serverClient, gc,
                   GCClipXOrigin|GCClipYOrigin,
                   changes);
@@ -270,28 +250,6 @@
 +        (*gc->funcs->ChangeClip)(gc, CT_REGION, clip, 0);
      }
      ValidateGC(drawable, gc);
-+
-+    /* Sync probe (kbase, direction #4 Step 1): sampled,
-+     * XWL_DMABUF_DEBUG gated, reusing the §2.1 sample above so
-+     * this line and the copy log below describe the same present.
-+     * poll(0) on the pixmap's dma-buf fd asks whether the implicit
-+     * fence is already signaled at copy time, without ever
-+     * blocking (timeout 0 is a pure measurement). A
-+     * non-passthrough pixmap has no dma-buf fd (priv is NULL) and
-+     * is skipped, as is a pixmap whose fd is closed. r > 0 with
-+     * POLLIN set means signaled; r == 0 means pending (GPU still
-+     * writing); r < 0 means poll failed (errno is logged).
-+     */
-+    if (copy_sample) {
-+        struct xwl_dmabuf_pixmap *priv = xwl_dmabuf_pixmap_get(pixmap);
-+        if (priv && priv->fd >= 0) {
-+            struct pollfd pfd = { .fd = priv->fd, .events = POLLIN };
-+            int r = poll(&pfd, 1, 0);
-+            int e = (r < 0) ? errno : 0;
-+            ErrorF("xwayland-kbase: sync probe pixmap %p poll %d revents 0x%x errno %d\n",
-+                   (void *)pixmap, r, (unsigned)pfd.revents, e);
-+        }
-+    }
 +
 +    copy_us = 0;
 +    if (copy_sample)
