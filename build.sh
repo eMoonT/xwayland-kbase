@@ -10,9 +10,12 @@
 #
 # System build deps beyond the basics: mesa-common-dev (dri.pc -- without
 # it the GLX DRI provider is silently skipped and GLX clients such as
-# Blender fail with "GLX_ARB_create_context not available"). At runtime
-# the server also needs the distro Mesa DRI drivers (swrast) for its
-# server-side GLX provider.
+# Blender fail with "GLX_ARB_create_context not available"). GL/gl.h for
+# the glx module comes from libgl-dev (Debian) / libglvnd (Arch) — the
+# PanVK fork does not install it (it is not built as a glvnd vendor);
+# without it the build stops with "GL/gl.h: No such file or directory".
+# At runtime the server also needs the distro Mesa DRI drivers (swrast)
+# for its server-side GLX provider.
 #
 # Usage: ./build.sh [--clean] [--install]
 #   --clean    drop the xserver tree and rebuild from the pristine tarball
@@ -30,6 +33,16 @@ WORK=$ROOT/work
 DEPS=$WORK/deps
 # Deps are installed with -Dlibdir=lib so paths are arch-independent.
 export PKG_CONFIG_PATH=$DEPS/lib/pkgconfig:$DEPS/share/pkgconfig:${PKG_CONFIG_PATH:-}
+
+# Fail fast when the GL headers are missing: the xserver glx module needs
+# GL/gl.h, and the error otherwise only shows up deep in the ninja build.
+if [ ! -f /usr/include/GL/gl.h ]; then
+    echo "missing /usr/include/GL/gl.h — install the GL headers first:" >&2
+    echo "  Debian: sudo apt install -y libgl-dev" >&2
+    echo "  Arch:   sudo pacman -S libglvnd" >&2
+    echo "          (fork installed: add the --overwrite set from anland-mali install.sh xwayland_deps)" >&2
+    exit 1
+fi
 
 need() { ! pkg-config --atleast-version="$2" "$1" 2>/dev/null; }
 
